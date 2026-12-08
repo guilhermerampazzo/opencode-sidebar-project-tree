@@ -106,12 +106,59 @@ const css = String.raw`
     white-space: pre;
     margin-inline-end: 1px;
   }
+
+  [data-sidebar-fork-toggle] {
+    display: inline-flex;
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3px;
+    color: var(--v2-text-text-muted);
+    font-family: var(--font-family-mono);
+    font-size: 10px;
+    line-height: 1;
+    cursor: pointer;
+    user-select: none;
+  }
+
+  [data-sidebar-fork-toggle]:hover {
+    background-color: var(--v2-overlay-simple-overlay-hover);
+    color: var(--v2-text-text-base);
+  }
+
+  [data-sidebar-fork-toggle]:focus-visible {
+    outline: 1px solid var(--v2-border-border-focus, currentColor);
+    outline-offset: 1px;
+  }
 `
 
 const RUNNING = '[data-component="activity-ring"]'
 const HEADER = "[data-sidebar-group]"
 const SIDEBAR = '[data-slot="vertical-tabs"]'
 const WATCHED = `${SIDEBAR},${HEADER},${RUNNING}`
+const COLLAPSED_KEY = "sidebar-project-tree:collapsed"
+
+function loadCollapsed() {
+  try {
+    const raw = localStorage.getItem(COLLAPSED_KEY)
+
+    if (!raw) return new Set()
+
+    const value = JSON.parse(raw)
+
+    return new Set(Array.isArray(value) ? value : Object.keys(value ?? {}))
+  } catch {
+    return new Set()
+  }
+}
+
+function saveCollapsed(value) {
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...value]))
+  } catch {}
+}
 
 function groupRunning(header) {
   let node = header.nextElementSibling
@@ -134,8 +181,8 @@ function sessionLabel(session) {
 }
 
 function buildSessions(sessions) {
-  const byProject = new Map()
   const byId = new Map()
+  const byProject = new Map()
 
   for (const session of sessions) {
     if (session.parentID) continue
@@ -154,7 +201,7 @@ function buildSessions(sessions) {
     entries.sort((a, b) => (b.time?.updated ?? 0) - (a.time?.updated ?? 0))
   }
 
-  return { byProject, byId }
+  return { byId, byProject }
 }
 
 function formatAge(updated, now) {
@@ -222,12 +269,22 @@ function collectRows(header, sessions, byId, openIDs) {
       const found = tabSession(node)
 
       if (found) {
+        let session = found.sessionID ? byId.get(found.sessionID) : undefined
+        const title = found.tab.querySelector('[data-slot="tab-title"]')?.textContent
+
+        if (!session && title) {
+          session = sessions.find((item) => !used.has(item.id) && sessionLabel(item) === title)
+        }
+
+        if (session) used.add(session.id)
+
         rows.push({
           item: node,
           kind: "tab",
+          draft: !found.sessionID,
           status: found.tab.querySelector('[data-slot="tab-status"]'),
           title: found.tab.querySelector('[data-slot="tab-title"]'),
-          session: found.sessionID ? byId.get(found.sessionID) : undefined,
+          session,
         })
       }
     }
@@ -238,7 +295,19 @@ function collectRows(header, sessions, byId, openIDs) {
   return rows
 }
 
-function treeOrder(rows) {
+function activity(row) {
+  if (row.draft) return Number.MAX_SAFE_INTEGER
+
+  return row.session?.time?.updated ?? 0
+}
+
+function treeOrder(rows, collapsed) {
+  rows.forEach((row, index) => {
+    row.index = index
+    row.familyTime = undefined
+    row.last = false
+  })
+
   const byId = new Map()
 
   for (const row of rows) {
@@ -262,6 +331,32 @@ function treeOrder(rows) {
     }
   }
 
+  const visiting = new Set()
+
+  const familyTime = (row) => {
+    if (row.familyTime !== undefined) return row.familyTime
+    if (visiting.has(row)) return activity(row)
+
+    visiting.add(row)
+
+    let time = activity(row)
+
+    for (const child of children.get(row.session?.id) ?? []) {
+      time = Math.max(time, familyTime(child))
+    }
+
+    visiting.delete(row)
+    row.familyTime = time
+
+    return time
+  }
+
+  const byActivity = (a, b) => familyTime(b) - familyTime(a) || a.index - b.index
+
+  for (const list of children.values()) list.sort(byActivity)
+
+  roots.sort(byActivity)
+
   for (const list of children.values()) {
     list.forEach((row, index) => {
       row.last = index === list.length - 1
@@ -271,7 +366,7 @@ function treeOrder(rows) {
   const ordered = []
   const seen = new Set()
 
-  const visit = (row, depth, guide) => {
+  const visit = (row, depth, guide, hidden) => {
     if (seen.has(row)) return
 
     seen.add(row)
@@ -279,22 +374,67 @@ function treeOrder(rows) {
     const kids = children.get(row.session?.id) ?? []
 
     row.hasChildren = kids.length > 0
-    row.prefix = depth === 0 ? (row.hasChildren ? "● " : "") : `${guide}${row.last ? "└─ " : "├─ "}`
+    row.collapsed = row.hasChildren && !!row.session && collapsed.has(row.session.id)
+    row.hidden = hidden
+    row.prefix = depth === 0 ? "" : `${guide}${row.last ? "└─ " : "├─ "}`
 
     ordered.push(row)
 
     const nextGuide = depth === 0 ? "" : `${guide}${row.last ? "   " : "│  "}`
+    const nextHidden = hidden || row.collapsed
 
-    for (const child of kids) visit(child, depth + 1, nextGuide)
+    for (const child of kids) visit(child, depth + 1, nextGuide, nextHidden)
   }
 
-  for (const root of roots) visit(root, 0, "")
-  for (const row of rows) if (!seen.has(row)) visit(row, 0, "")
+  for (const root of roots) visit(root, 0, "", false)
+  for (const row of rows) if (!seen.has(row)) visit(row, 0, "", false)
 
   return ordered
 }
 
-function applyRow(row, now) {
+function createToggle(title, owner, onToggle) {
+  const toggle = document.createElement("span")
+
+  toggle.setAttribute("data-sidebar-fork-toggle", "")
+  toggle.setAttribute("role", "button")
+  toggle.tabIndex = 0
+  toggle.dataset.owner = owner
+
+  const stop = (event) => {
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  const flip = () => {
+    const id = toggle.dataset.session
+
+    if (id) onToggle(id)
+  }
+
+  toggle.addEventListener("mousedown", stop)
+  toggle.addEventListener("pointerdown", stop)
+  toggle.addEventListener("click", (event) => {
+    stop(event)
+    flip()
+  })
+  toggle.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" && event.key !== " ") return
+
+    stop(event)
+    flip()
+  })
+
+  title.before(toggle)
+
+  return toggle
+}
+
+function applyRow(row, now, owner, onToggle) {
+  const item = row.item
+
+  item.style.display = row.hidden ? "none" : ""
+  item.toggleAttribute("data-sidebar-fork-hidden", !!row.hidden)
+
   const age = row.session ? formatAge(row.session.time?.updated, now) : undefined
   const status = row.status
 
@@ -305,20 +445,40 @@ function applyRow(row, now) {
 
   const title = row.title
 
-  if (title) {
-    if (row.prefix) title.setAttribute("data-fork-prefix", row.prefix)
-    else title.removeAttribute("data-fork-prefix")
+  if (!title) return
+
+  let toggle = title.previousElementSibling
+
+  if (toggle && !toggle.matches("[data-sidebar-fork-toggle]")) toggle = undefined
+
+  if (toggle && toggle.dataset.owner !== owner) {
+    toggle.remove()
+    toggle = undefined
   }
+
+  if (row.hasChildren && row.session) {
+    if (!toggle) toggle = createToggle(title, owner, onToggle)
+
+    toggle.dataset.session = row.session.id
+    toggle.textContent = row.collapsed ? "○" : "●"
+    toggle.title = row.collapsed ? "Expand forks" : "Collapse forks"
+    toggle.setAttribute("aria-label", toggle.title)
+    toggle.setAttribute("aria-expanded", String(!row.collapsed))
+  } else if (toggle) {
+    toggle.remove()
+  }
+
+  if (row.prefix) title.setAttribute("data-fork-prefix", row.prefix)
+  else title.removeAttribute("data-fork-prefix")
 }
 
-function reorder(items, header, kind, allRows) {
-  if (items.length === 0) return
+function reorder(ordered, header, rows) {
+  const current = rows.map((row) => row.item)
+  const desired = ordered.map((row) => row.item)
 
-  const known = new Set(
-    allRows.flatMap((row) => {
-      return [row.item]
-    }),
-  )
+  if (sameOrder(current, desired)) return
+
+  const known = new Set(current)
 
   let nextHeader
 
@@ -329,68 +489,38 @@ function reorder(items, header, kind, allRows) {
     }
   }
 
-  let anchor
+  let more
 
-  if (kind === "tab") {
-    const recent = new Set(allRows.filter((row) => row.kind === "recent").map((row) => row.item))
-
-    for (let node = header.nextElementSibling; node && node !== nextHeader; node = node.nextElementSibling) {
-      if (recent.has(node)) {
-        anchor = node
-        break
-      }
-    }
+  for (let node = header.nextElementSibling; node && node !== nextHeader; node = node.nextElementSibling) {
+    if (!known.has(node) && node.matches('button[data-component="button-v2"]')) more = node
   }
-
-  if (!anchor) {
-    for (let node = header.nextElementSibling; node && node !== nextHeader; node = node.nextElementSibling) {
-      if (!known.has(node) && node.matches('button[data-component="button-v2"]')) anchor = node
-    }
-  }
-
-  if (!anchor) anchor = nextHeader
 
   const fragment = document.createDocumentFragment()
 
-  for (const row of items) fragment.append(row.item)
+  for (const item of desired) fragment.append(item)
 
-  if (anchor) anchor.before(fragment)
+  if (more) more.before(fragment)
+  else if (nextHeader) nextHeader.before(fragment)
   else header.parentElement.append(fragment)
 }
 
-function applyRows(rows, header, now) {
-  for (const kind of ["tab", "recent"]) {
-    const current = rows.filter((row) => row.kind === kind)
+function applyRows(rows, header, now, collapsed, owner, onToggle) {
+  if (rows.length === 0) return
 
-    if (current.length === 0) continue
+  const ordered = treeOrder(rows, collapsed)
 
-    const desired = treeOrder(current)
+  for (const row of ordered) applyRow(row, now, owner, onToggle)
 
-    for (const row of desired) applyRow(row, now)
-
-    let misplaced = false
-
-    if (kind === "tab") {
-      const firstRecent = rows.find((row) => row.kind === "recent")
-
-      if (firstRecent) {
-        misplaced = !(current[0].item.compareDocumentPosition(firstRecent.item) & Node.DOCUMENT_POSITION_FOLLOWING)
-      }
-    }
-
-    if (!misplaced && sameOrder(current.map((row) => row.item), desired.map((row) => row.item))) continue
-
-    reorder(desired, header, kind, rows)
-  }
+  reorder(ordered, header, rows)
 }
 
-function applyProject(header, sessions, byId, openIDs, now) {
+function applyProject(header, sessions, byId, openIDs, now, collapsed, owner, onToggle) {
   const rows = collectRows(header, sessions, byId, openIDs)
 
-  applyRows(rows, header, now)
+  applyRows(rows, header, now, collapsed, owner, onToggle)
 }
 
-function paint(state, openIDs, now) {
+function paint(state, openIDs, now, collapsed, owner, onToggle) {
   markRunning()
 
   for (const header of document.querySelectorAll(`${SIDEBAR} ${HEADER}`)) {
@@ -401,15 +531,35 @@ function paint(state, openIDs, now) {
 
     const project = key.slice(marker + "project:".length)
 
-    applyProject(header, state.byProject.get(project) ?? [], state.byId, openIDs, now)
+    applyProject(
+      header,
+      state.byProject.get(project) ?? [],
+      state.byId,
+      openIDs,
+      now,
+      collapsed,
+      owner,
+      onToggle,
+    )
   }
 }
 
 function watch(ctx) {
-  let state = { byProject: new Map(), byId: new Map() }
+  let state = { byId: new Map(), byProject: new Map() }
   let fetched = 0
   let pending
   let frame = 0
+
+  const collapsed = loadCollapsed()
+  const owner = crypto.randomUUID?.() ?? String(Math.random())
+
+  const onToggle = (id) => {
+    if (collapsed.has(id)) collapsed.delete(id)
+    else collapsed.add(id)
+
+    saveCollapsed(collapsed)
+    schedule()
+  }
 
   const schedule = () => {
     if (frame) return
@@ -423,7 +573,7 @@ function watch(ctx) {
         if (tab.session) openIDs.add(tab.session.id)
       }
 
-      paint(state, openIDs, Date.now())
+      paint(state, openIDs, Date.now(), collapsed, owner, onToggle)
     })
   }
 
@@ -503,11 +653,10 @@ function watch(ctx) {
     if (frame) cancelAnimationFrame(frame)
 
     for (const header of document.querySelectorAll(HEADER)) header.removeAttribute("data-project-running")
-    for (const item of document.querySelectorAll("[data-fork-kind]")) {
-      item.removeAttribute("data-fork-child")
-      item.removeAttribute("data-fork-kind")
-      item.removeAttribute("data-fork-last")
-      item.style.removeProperty("--fork-depth")
+    for (const toggle of document.querySelectorAll("[data-sidebar-fork-toggle]")) toggle.remove()
+    for (const item of document.querySelectorAll("[data-sidebar-fork-hidden]")) {
+      item.removeAttribute("data-sidebar-fork-hidden")
+      item.style.display = ""
     }
     for (const status of document.querySelectorAll("[data-sidebar-time]")) status.removeAttribute("data-sidebar-time")
     for (const title of document.querySelectorAll("[data-fork-prefix]")) title.removeAttribute("data-fork-prefix")

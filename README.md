@@ -4,6 +4,7 @@ A GUI plugin for OpenCode Desktop that makes the Customize sidebar easier to sca
 
 - shows how long ago each session was updated (`now`, `10min`, `2h`, `3d`);
 - nests `/fork` sessions under their parent, with a `●` marker for the parent and `├─` / `└─` branches for children;
+- collapses and expands a fork family by clicking its `●` / `○` bullet, and remembers the choice;
 - highlights the project that has a running session with a soft background and a pulsing dot.
 
 OpenCode already groups sessions by project and sorts them by activity. This plugin adds the time labels, the fork tree, and the running project highlight.
@@ -37,6 +38,8 @@ Restart OpenCode Desktop after the first install, or reload the window.
 The plugin is a single CommonJS GUI bundle. It reads `time.updated` and `fork.sessionID` through the desktop client, then decorates the sidebar DOM. It does not send data anywhere.
 
 Fork rows are ordered parent first, then children. A fork whose parent is not visible in the current list appears at the top level. Sessions behind "Show more" get labels when they are rendered.
+
+The list follows the session's `time.updated`, including activity in forks. Selecting a chat does not move it up by itself; a new message or agent activity does. This avoids the native open-tab rule that jumps a clicked chat to the top.
 
 ## Compatibility
 

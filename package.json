@@ -1,7 +1,7 @@
 {
   "name": "sidebar-project-tree",
-  "version": "0.1.0",
-  "description": "Relative session times, fork trees, and running-project highlights for the OpenCode Desktop Customize sidebar.",
+  "version": "0.2.0",
+  "description": "Relative session times, collapsible fork trees, and running-project highlights for the OpenCode Desktop Customize sidebar.",
   "license": "MIT",
   "author": "Guilherme Rampazzo da Silva",
   "type": "module",
