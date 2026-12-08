@@ -107,6 +107,10 @@ const css = String.raw`
     margin-inline-end: 1px;
   }
 
+  [data-sidebar-fork-indent] {
+    margin-inline-start: 22px;
+  }
+
   [data-sidebar-fork-toggle] {
     display: inline-flex;
     width: 14px;
@@ -464,8 +468,12 @@ function applyRow(row, now, owner, onToggle) {
     toggle.title = row.collapsed ? "Expand forks" : "Collapse forks"
     toggle.setAttribute("aria-label", toggle.title)
     toggle.setAttribute("aria-expanded", String(!row.collapsed))
-  } else if (toggle) {
-    toggle.remove()
+    title.removeAttribute("data-sidebar-fork-indent")
+  } else {
+    if (toggle) toggle.remove()
+
+    if (row.session?.fork) title.setAttribute("data-sidebar-fork-indent", "")
+    else title.removeAttribute("data-sidebar-fork-indent")
   }
 
   if (row.prefix) title.setAttribute("data-fork-prefix", row.prefix)
@@ -660,6 +668,9 @@ function watch(ctx) {
     }
     for (const status of document.querySelectorAll("[data-sidebar-time]")) status.removeAttribute("data-sidebar-time")
     for (const title of document.querySelectorAll("[data-fork-prefix]")) title.removeAttribute("data-fork-prefix")
+    for (const title of document.querySelectorAll("[data-sidebar-fork-indent]")) {
+      title.removeAttribute("data-sidebar-fork-indent")
+    }
   }
 }
 
